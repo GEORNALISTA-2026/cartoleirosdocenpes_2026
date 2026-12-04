@@ -230,24 +230,83 @@ async function run() {
             );
         }
 
-        // Sempre utiliza a última rodada finalizada
+        console.log(
+            `-> Rodada indicada pelo mercado: ${statusData.rodada_atual}`
+        );
+
+        // Consulta a lista oficial de rodadas para identificar a última
+        // que a API já marcou explicitamente como finalizada.
+        const rodadasData = await buscarJSON('/rodadas');
+
+        const listaRodadas = Array.isArray(rodadasData)
+            ? rodadasData
+            : Array.isArray(rodadasData?.rodadas)
+                ? rodadasData.rodadas
+                : null;
+
+        if (!listaRodadas || listaRodadas.length === 0) {
+            throw new Error(
+                'A API não retornou uma lista válida no endpoint /rodadas. ' +
+                'O arquivo data.json não será atualizado para evitar publicar uma rodada incorreta.'
+            );
+        }
+
+        const statusFinalizados = new Set([
+            'finalizada',
+            'finalizado',
+            'encerrada',
+            'encerrado',
+            'finished',
+            'completed'
+        ]);
+
+        const rodadasFinalizadas = listaRodadas.filter(item => {
+            const status = String(
+                item?.status ?? item?.status_rodada ?? ''
+            )
+                .normalize('NFD')
+                .replace(/[\u0300-\u036f]/g, '')
+                .trim()
+                .toLowerCase();
+
+            return statusFinalizados.has(status);
+        });
+
+        if (rodadasFinalizadas.length === 0) {
+            const statusEncontrados = [
+                ...new Set(
+                    listaRodadas.map(item =>
+                        String(item?.status ?? item?.status_rodada ?? 'sem status')
+                    )
+                )
+            ];
+
+            throw new Error(
+                'Não foi possível identificar rodadas finalizadas na resposta da API. ' +
+                `Status encontrados: ${statusEncontrados.join(', ')}. ` +
+                'O arquivo data.json não será atualizado.'
+            );
+        }
+
         const rodadaAtual = Math.max(
-            1,
-            statusData.rodada_atual - 1
+            ...rodadasFinalizadas.map(item =>
+                Number(item?.rodada ?? item?.id)
+            ).filter(Number.isFinite)
         );
 
-        console.log(
-            `-> Rodada atual do Cartola: ${statusData.rodada_atual}`
-        );
+        if (!Number.isInteger(rodadaAtual) || rodadaAtual < 1) {
+            throw new Error(
+                'A API retornou status de rodada finalizada, mas não informou um número de rodada válido.'
+            );
+        }
 
         console.log(
-            `-> Última rodada finalizada: ${rodadaAtual}`
+            `-> Última rodada finalizada confirmada pela API: ${rodadaAtual}`
         );
 
         console.log('');
 
         const appData = [];
-
 
         // --------------------------------------------------------
         // 2. BUSCA HISTÓRICO DOS JOGADORES
@@ -369,6 +428,40 @@ async function run() {
             );
         }
 
+        // Exige todos os registros de todos os participantes até a última
+        // rodada finalizada. Se faltar qualquer dado, preserva o data.json
+        // anterior em vez de publicar um arquivo incompleto.
+        const jogadoresComHistoricoIncompleto = appData.filter(jogador => {
+            if (!Array.isArray(jogador.history)) return true;
+
+            return jogador.history.length !== rodadaAtual ||
+                jogador.history.some((registro, indice) =>
+                    registro.rodada !== indice + 1 ||
+                    registro.error ||
+                    !registro.data
+                );
+        });
+
+        if (jogadoresComHistoricoIncompleto.length > 0) {
+            const detalhes = jogadoresComHistoricoIncompleto.map(jogador => {
+                const rodadasComErro = jogador.history
+                    .filter(registro => registro.error || !registro.data)
+                    .map(registro => registro.rodada);
+
+                return rodadasComErro.length > 0
+                    ? `${jogador.nomeOriginal} (rodadas com erro: ${rodadasComErro.join(', ')})`
+                    : `${jogador.nomeOriginal} (histórico incompleto)`;
+            });
+
+            throw new Error(
+                'Coleta incompleta. O data.json anterior foi preservado. ' +
+                `Verifique: ${detalhes.join('; ')}`
+            );
+        }
+
+        console.log(
+            `-> Validação concluída: ${jogadores.length} participantes com todas as ${rodadaAtual} rodadas.`
+        );
 
         // --------------------------------------------------------
         // 4. ESTRUTURA JSON FINAL
@@ -421,4 +514,4 @@ async function run() {
 // INICIA O PROCESSO
 // ============================================================
 
-run();
+run();        
