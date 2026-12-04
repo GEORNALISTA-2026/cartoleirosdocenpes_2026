@@ -713,10 +713,186 @@
         }
 
         function renderRanking() {
-            // Prepara os dados
+            // ----------------------------------------------------
+            // 1. CONSOLIDAÇÃO DO CAMPEONATO
+            // ----------------------------------------------------
+
+            const stats = {};
+
+            appData.forEach(player => {
+                const latest = player.history
+                    .filter(h => !h.error && h.data)
+                    .sort((a, b) => b.rodada - a.rodada)[0]?.data;
+
+                stats[player.id] = {
+                    id: player.id,
+                    nomeOriginal: player.nomeOriginal,
+                    nomeTime: latest?.time?.nome || 'Desconhecido',
+                    nomeCartola: latest?.time?.nome_cartola || player.nomeOriginal,
+                    escudo: player.escudoBase64,
+                    ouro: 0,
+                    prata: 0,
+                    bronze: 0,
+                    lanternas: 0,
+                    ganho: 0,
+                    investimento: 0,
+                    saldo: 0,
+                    pontos: latest?.pontos_campeonato || 0,
+                    patrimonio: latest?.patrimonio || 0
+                };
+            });
+
+            let rodadasComputadas = 0;
+
+            // Percorre as rodadas e só contabiliza uma rodada quando
+            // todos os participantes têm pontuação válida.
+            for (let rodada = 1; rodada <= maxRound; rodada++) {
+                const resultados = [];
+
+                appData.forEach(player => {
+                    const registro = player.history.find(
+                        h => h.rodada === rodada && !h.error && h.data
+                    );
+
+                    if (
+                        registro &&
+                        registro.data.pontos !== undefined &&
+                        registro.data.pontos !== null &&
+                        Number.isFinite(Number(registro.data.pontos))
+                    ) {
+                        resultados.push({
+                            id: player.id,
+                            pontos: Number(registro.data.pontos)
+                        });
+                    }
+                });
+
+                // Não atribui posições ou lanterna em rodada incompleta.
+                if (resultados.length !== appData.length || resultados.length === 0) {
+                    continue;
+                }
+
+                rodadasComputadas++;
+
+                // Ordenação estável: em caso de empate, mantém a ordem
+                // original dos participantes, como na aba Premiação.
+                resultados.sort((a, b) => b.pontos - a.pontos);
+
+                // Investimento de cada participante na rodada.
+                resultados.forEach(resultado => {
+                    stats[resultado.id].investimento += 5;
+                });
+
+                // Prêmios financeiros: mantém exatamente a regra já usada
+                // na aba Premiação (R$ 24 para o 1º e R$ 6 para o 2º).
+                if (resultados.length >= 1) {
+                    stats[resultados[0].id].ganho += 24;
+                }
+                if (resultados.length >= 2) {
+                    stats[resultados[1].id].ganho += 6;
+                }
+
+                // Medalhas por posição competitiva. Empates recebem a mesma
+                // posição e a posição seguinte é pulada.
+                resultados.forEach((resultado, index) => {
+                    const posicao = index === 0 ||
+                        resultado.pontos !== resultados[index - 1].pontos
+                        ? index + 1
+                        : resultados.findIndex(item => item.pontos === resultado.pontos) + 1;
+
+                    if (posicao === 1) stats[resultado.id].ouro++;
+                    if (posicao === 2) stats[resultado.id].prata++;
+                    if (posicao === 3) stats[resultado.id].bronze++;
+                    if (resultado.pontos === resultados[resultados.length - 1].pontos) stats[resultado.id].lanternas++;
+                });
+            }
+
+            const campeonatoCompleto = maxRound >= 38;
+            const totalRodadas = campeonatoCompleto ? 38 : maxRound;
+
+            Object.values(stats).forEach(item => {
+                item.saldo = item.ganho - item.investimento;
+                item.podios = item.ouro + item.prata + item.bronze;
+            });
+
+            const classificacaoCampeonato = Object.values(stats).sort((a, b) =>
+                b.saldo - a.saldo ||
+                b.ouro - a.ouro ||
+                b.podios - a.podios ||
+                a.lanternas - b.lanternas ||
+                b.pontos - a.pontos
+            );
+
+            const medalha = (tipo, quantidade) => {
+                const simbolos = {
+                    ouro: '🥇',
+                    prata: '🥈',
+                    bronze: '🥉',
+                    lanterna: '🔦'
+                };
+                return `<span class="font-semibold whitespace-nowrap">${simbolos[tipo]} ${quantidade}</span>`;
+            };
+
+            const linhasCampeonato = classificacaoCampeonato.map((item, index) => {
+                const posicao = index + 1;
+                const posicaoHTML = posicao <= 3
+                    ? `<span class="font-extrabold text-lg ${posicao === 1 ? 'text-yellow-500' : posicao === 2 ? 'text-gray-400' : 'text-amber-700'}">${posicao}º</span>`
+                    : `<span class="font-bold text-gray-500 dark:text-gray-400">${posicao}º</span>`;
+
+                const saldoClass = item.saldo > 0
+                    ? 'text-green-600 dark:text-green-400'
+                    : item.saldo < 0
+                        ? 'text-red-500 dark:text-red-400'
+                        : 'text-gray-700 dark:text-gray-200';
+
+                return `
+                    <tr class="border-b border-gray-100 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700/50">
+                        <td class="py-3 px-2 sm:px-3 text-center">${posicaoHTML}</td>
+                        <td class="py-3 px-2 sm:px-3">
+                            <div class="flex items-center gap-2">
+                                <img src="${item.escudo}" class="w-8 h-8 rounded-full border border-gray-200 dark:border-gray-600 object-contain bg-white shrink-0">
+                                <div class="min-w-0">
+                                    <div class="font-bold text-gray-800 dark:text-gray-100 text-xs sm:text-sm break-words">${item.nomeTime}</div>
+                                    <div class="text-[10px] sm:text-xs text-gray-500 dark:text-gray-400">${item.nomeCartola}</div>
+                                </div>
+                            </div>
+                        </td>
+                        <td class="py-3 px-2 text-center text-sm">${medalha('ouro', item.ouro)}</td>
+                        <td class="py-3 px-2 text-center text-sm">${medalha('prata', item.prata)}</td>
+                        <td class="py-3 px-2 text-center text-sm">${medalha('bronze', item.bronze)}</td>
+                        <td class="py-3 px-2 text-center text-sm">${medalha('lanterna', item.lanternas)}</td>
+                        <td class="py-3 px-3 text-right font-extrabold text-sm sm:text-base whitespace-nowrap ${saldoClass}">${formatReal(item.saldo)}</td>
+                    </tr>
+                `;
+            }).join('');
+
+            const maiorSaldo = [...classificacaoCampeonato].sort((a, b) => b.saldo - a.saldo)[0];
+            const maiorOuro = [...classificacaoCampeonato].sort((a, b) => b.ouro - a.ouro || b.saldo - a.saldo)[0];
+            const maisPodios = [...classificacaoCampeonato].sort((a, b) => b.podios - a.podios || b.saldo - a.saldo)[0];
+            const maisLanternas = [...classificacaoCampeonato].sort((a, b) => b.lanternas - a.lanternas || a.saldo - b.saldo)[0];
+
+            const cardDestaque = (icone, titulo, item, detalhe) => `
+                <div class="bg-white dark:bg-gray-800 rounded-xl border border-gray-100 dark:border-gray-700 shadow-sm p-3 sm:p-4">
+                    <div class="text-2xl mb-1">${icone}</div>
+                    <div class="text-[10px] sm:text-xs uppercase tracking-wide text-gray-500 dark:text-gray-400 font-bold">${titulo}</div>
+                    <div class="font-extrabold text-sm sm:text-base text-gray-800 dark:text-gray-100 mt-1 break-words">${item?.nomeCartola || '—'}</div>
+                    <div class="text-xs text-gray-500 dark:text-gray-400 mt-0.5">${detalhe(item)}</div>
+                </div>
+            `;
+
+            const statusCampeonato = campeonatoCompleto
+                ? `<span class="inline-flex items-center gap-1 text-xs font-bold text-green-700 dark:text-green-400 bg-green-100 dark:bg-green-900/30 px-3 py-1.5 rounded-full">✓ Campeonato Finalizado</span>`
+                : `<span class="inline-flex items-center gap-1 text-xs font-bold text-blue-700 dark:text-blue-400 bg-blue-100 dark:bg-blue-900/30 px-3 py-1.5 rounded-full">Em andamento</span>`;
+
+            // ----------------------------------------------------
+            // 2. RANKING ORIGINAL DE PONTOS E PATRIMÔNIO
+            // ----------------------------------------------------
+
             const mapped = appData.map(player => {
-                const latest = player.history.filter(h => !h.error).pop()?.data;
-                
+                const latest = player.history
+                    .filter(h => !h.error && h.data)
+                    .sort((a, b) => b.rodada - a.rodada)[0]?.data;
+
                 return {
                     nomeTime: latest?.time?.nome || 'Desconhecido',
                     nomeCartola: latest?.time?.nome_cartola || player.nomeOriginal,
@@ -726,30 +902,29 @@
                 };
             });
 
-            // Ordena com base no estado atual
             mapped.sort((a, b) => {
-                let valA = a[rankingSortConfig.column];
-                let valB = b[rankingSortConfig.column];
-                
-                if (rankingSortConfig.direction === 'desc') {
-                    return valB - valA;
-                } else {
-                    return valA - valB;
-                }
+                const valA = a[rankingSortConfig.column];
+                const valB = b[rankingSortConfig.column];
+
+                return rankingSortConfig.direction === 'desc'
+                    ? valB - valA
+                    : valA - valB;
             });
 
-            // Monta as linhas
-            let rows = mapped.map((item, index) => {
-                const isMedal = index < 3 && rankingSortConfig.direction === 'desc'; // Só dá medalhas se for ordem decrescente normal
+            const rows = mapped.map((item, index) => {
+                const isMedal = index < 3 && rankingSortConfig.direction === 'desc';
                 const medalColors = ['text-yellow-500', 'text-gray-400', 'text-amber-600'];
-                const rankDisplay = isMedal 
-                    ? `<i data-lucide="medal" class="w-6 h-6 mx-auto ${medalColors[index]}"></i>` 
+                const rankDisplay = isMedal
+                    ? `<i data-lucide="medal" class="w-6 h-6 mx-auto ${medalColors[index]}"></i>`
                     : `<span class="font-bold text-gray-500 dark:text-gray-400 text-lg">${index + 1}º</span>`;
 
-                // Destaca visualmente a coluna que está a ser ordenada
                 const isSortPontos = rankingSortConfig.column === 'pontos';
-                const pontosClass = isSortPontos ? 'text-blue-700 dark:text-blue-400 font-extrabold' : 'text-blue-500 dark:text-blue-300 font-semibold';
-                const patClass = !isSortPontos ? 'text-yellow-600 dark:text-yellow-400 font-extrabold' : 'text-yellow-500 dark:text-yellow-300 font-semibold';
+                const pontosClass = isSortPontos
+                    ? 'text-blue-700 dark:text-blue-400 font-extrabold'
+                    : 'text-blue-500 dark:text-blue-300 font-semibold';
+                const patClass = !isSortPontos
+                    ? 'text-yellow-600 dark:text-yellow-400 font-extrabold'
+                    : 'text-yellow-500 dark:text-yellow-300 font-semibold';
 
                 return `
                     <tr class="border-b border-gray-100 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors">
@@ -771,37 +946,89 @@
                 `;
             }).join('');
 
-            // Lógica para desenhar as setinhas no cabeçalho
             const sortIcon = rankingSortConfig.direction === 'desc' ? 'arrow-down' : 'arrow-up';
-            
-            const pontosHeaderIcon = rankingSortConfig.column === 'pontos' 
-                ? `<i data-lucide="${sortIcon}" class="w-3 h-3 sm:w-4 sm:h-4 inline-block text-orange-600 dark:text-orange-500"></i>` : '';
-                
-            const patHeaderIcon = rankingSortConfig.column === 'patrimonio' 
-                ? `<i data-lucide="${sortIcon}" class="w-3 h-3 sm:w-4 sm:h-4 inline-block text-orange-600 dark:text-orange-500"></i>` : '';
+            const pontosHeaderIcon = rankingSortConfig.column === 'pontos'
+                ? `<i data-lucide="${sortIcon}" class="w-3 h-3 sm:w-4 sm:h-4 inline-block text-orange-600 dark:text-orange-500"></i>`
+                : '';
+            const patHeaderIcon = rankingSortConfig.column === 'patrimonio'
+                ? `<i data-lucide="${sortIcon}" class="w-3 h-3 sm:w-4 sm:h-4 inline-block text-orange-600 dark:text-orange-500"></i>`
+                : '';
 
             document.getElementById('ranking-geral-container').innerHTML = `
-                <div class="bg-blue-50 dark:bg-blue-900/30 border border-blue-200 dark:border-blue-800 text-blue-800 dark:text-blue-200 p-3 rounded-xl mb-4 text-xs sm:text-sm text-center shadow-sm">
-                    <p><i data-lucide="info" class="w-4 h-4 inline-block relative -top-0.5 mr-1"></i> Toque nos títulos das colunas para alterar a ordenação do ranking.</p>
-                </div>
-                <div class="overflow-x-auto bg-white dark:bg-gray-800 rounded-xl shadow-md border border-gray-100 dark:border-gray-700">
-                    <table class="w-full text-sm text-left table-auto">
-                        <thead class="bg-gray-50 dark:bg-gray-900/50 text-gray-600 dark:text-gray-400 uppercase text-[10px] sm:text-xs border-b border-gray-200 dark:border-gray-700">
-                            <tr>
-                                <th class="py-3 px-2 sm:px-4 w-10 sm:w-16 text-center font-bold">Pos</th>
-                                <th class="py-3 px-2 sm:px-4 font-bold">Time</th>
-                                <th class="py-3 px-2 sm:px-4 text-center font-bold cursor-pointer hover:bg-gray-200 dark:hover:bg-gray-700 select-none transition-colors whitespace-nowrap" onclick="toggleSort('pontos')">
-                                    <div class="flex items-center justify-center gap-1">Pontos ${pontosHeaderIcon}</div>
-                                </th>
-                                <th class="py-3 px-2 sm:px-4 text-right font-bold cursor-pointer hover:bg-gray-200 dark:hover:bg-gray-700 select-none transition-colors whitespace-nowrap" onclick="toggleSort('patrimonio')">
-                                    <div class="flex items-center justify-end gap-1">Patrimônio ${patHeaderIcon}</div>
-                                </th>
-                            </tr>
-                        </thead>
-                        <tbody>${rows}</tbody>
-                    </table>
-                </div>
+                <section class="mb-8">
+                    <div class="flex flex-col sm:flex-row items-center justify-between gap-3 mb-4">
+                        <div>
+                            <h2 class="text-xl sm:text-2xl font-extrabold text-gray-800 dark:text-gray-100">🏆 Balanço do Campeonato</h2>
+                            <p class="text-sm text-gray-500 dark:text-gray-400 mt-1">Desempenho e resultado financeiro acumulados</p>
+                        </div>
+                        ${statusCampeonato}
+                    </div>
+
+                    <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4">
+                        ${cardDestaque('💰', 'Maior saldo', maiorSaldo, item => item ? formatReal(item.saldo) : '—')}
+                        ${cardDestaque('🥇', 'Mais ouros', maiorOuro, item => item ? `${item.ouro} vitórias` : '—')}
+                        ${cardDestaque('🏅', 'Mais pódios', maisPodios, item => item ? `${item.podios} colocações no pódio` : '—')}
+                        ${cardDestaque('🔦', 'Mais lanternas', maisLanternas, item => item ? `${item.lanternas} últimos lugares` : '—')}
+                    </div>
+
+                    <div class="bg-white dark:bg-gray-800 rounded-xl border border-gray-100 dark:border-gray-700 shadow-sm p-3 sm:p-4 mb-4">
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                            <div class="font-bold text-gray-800 dark:text-gray-100">Resumo financeiro</div>
+                            <div class="text-xs text-gray-500 dark:text-gray-400">${rodadasComputadas} de ${totalRodadas} rodadas contabilizadas</div>
+                        </div>
+                        <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">Cada participante investe R$ 5,00 por rodada. Premiação: R$ 24,00 para o 1º lugar e R$ 6,00 para o 2º lugar.</p>
+                    </div>
+
+                    <div class="overflow-x-auto bg-white dark:bg-gray-800 rounded-xl shadow-md border border-gray-100 dark:border-gray-700">
+                        <table class="w-full text-sm text-left">
+                            <thead class="bg-gray-50 dark:bg-gray-900/50 text-gray-600 dark:text-gray-400 uppercase text-[10px] sm:text-xs border-b border-gray-200 dark:border-gray-700">
+                                <tr>
+                                    <th class="py-3 px-2 sm:px-3 text-center">Pos.</th>
+                                    <th class="py-3 px-2 sm:px-3">Participante</th>
+                                    <th class="py-3 px-2 text-center">Ouro</th>
+                                    <th class="py-3 px-2 text-center">Prata</th>
+                                    <th class="py-3 px-2 text-center">Bronze</th>
+                                    <th class="py-3 px-2 text-center">Lanterna</th>
+                                    <th class="py-3 px-3 text-right">Saldo final</th>
+                                </tr>
+                            </thead>
+                            <tbody>${linhasCampeonato}</tbody>
+                        </table>
+                    </div>
+
+                    <p class="text-[11px] text-gray-500 dark:text-gray-400 mt-2">
+                        Medalhas consideram posições empatadas. O saldo financeiro segue a regra de premiação já utilizada na aba Premiação. Rodadas sem pontuação válida de todos os participantes não entram na consolidação.
+                    </p>
+                </section>
+
+                <section class="mt-8">
+                    <div class="mb-3">
+                        <h2 class="text-lg sm:text-xl font-extrabold text-gray-800 dark:text-gray-100">📊 Ranking de pontos e patrimônio</h2>
+                        <p class="text-sm text-gray-500 dark:text-gray-400 mt-1">Classificação pelo desempenho acumulado no Cartola</p>
+                    </div>
+                    <div class="bg-blue-50 dark:bg-blue-900/30 border border-blue-200 dark:border-blue-800 text-blue-800 dark:text-blue-200 p-3 rounded-xl mb-4 text-xs sm:text-sm text-center shadow-sm">
+                        <p><i data-lucide="info" class="w-4 h-4 inline-block relative -top-0.5 mr-1"></i> Toque nos títulos das colunas para alterar a ordenação do ranking.</p>
+                    </div>
+                    <div class="overflow-x-auto bg-white dark:bg-gray-800 rounded-xl shadow-md border border-gray-100 dark:border-gray-700">
+                        <table class="w-full text-sm text-left table-auto">
+                            <thead class="bg-gray-50 dark:bg-gray-900/50 text-gray-600 dark:text-gray-400 uppercase text-[10px] sm:text-xs border-b border-gray-200 dark:border-gray-700">
+                                <tr>
+                                    <th class="py-3 px-2 sm:px-4 w-10 sm:w-16 text-center font-bold">Pos</th>
+                                    <th class="py-3 px-2 sm:px-4 font-bold">Time</th>
+                                    <th class="py-3 px-2 sm:px-4 text-center font-bold cursor-pointer hover:bg-gray-200 dark:hover:bg-gray-700 select-none transition-colors whitespace-nowrap" onclick="toggleSort('pontos')">
+                                        <div class="flex items-center justify-center gap-1">Pontos ${pontosHeaderIcon}</div>
+                                    </th>
+                                    <th class="py-3 px-2 sm:px-4 text-right font-bold cursor-pointer hover:bg-gray-200 dark:hover:bg-gray-700 select-none transition-colors whitespace-nowrap" onclick="toggleSort('patrimonio')">
+                                        <div class="flex items-center justify-end gap-1">Patrimônio ${patHeaderIcon}</div>
+                                    </th>
+                                </tr>
+                            </thead>
+                            <tbody>${rows}</tbody>
+                        </table>
+                    </div>
+                </section>
             `;
+
             lucide.createIcons();
         }
 
